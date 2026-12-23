@@ -356,6 +356,7 @@
       <strong class="titulo-movel">Visão geral</strong>
       <div id="menu2" hidden>
         <button type="button" id="d-conta">Gerir conta e contactos</button>
+        <button type="button" id="d-nuvem">Sincronizar aparelhos</button>
         <label>Idioma <select id="d-idioma"><option value="pt">Português</option><option value="en">English</option></select></label>
         <label>Tema <select id="d-tema"><option value="">Automático</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>
       </div>
@@ -582,6 +583,25 @@
     <button type="submit">Guardar</button>
     <button type="button" id="c-cancelar">Cancelar</button>
   </form>
+</dialog>
+
+<dialog id="nuvem">
+  <strong>Sincronizar aparelhos</strong>
+  <form id="n-form">
+    <p>Usa o mesmo email e palavra-passe em todos os aparelhos.</p>
+    <input id="n-email" type="email" placeholder="Email" aria-label="Email" autocomplete="email" required>
+    <input id="n-pass" type="password" placeholder="Palavra-passe (6 ou mais caracteres)" aria-label="Palavra-passe de sincronização" autocomplete="current-password">
+    <button type="submit">Ligar</button>
+    <button type="button" id="n-criar">Criar conta de sincronização</button>
+    <button type="button" id="n-esqueci">Esqueci-me da palavra-passe</button>
+  </form>
+  <div id="n-ligado" hidden>
+    <p>Ligado como <b id="n-quem"></b></p>
+    <p id="n-estado" role="status"></p>
+    <button type="button" id="n-desligar">Desligar este aparelho</button>
+  </div>
+  <p class="erro" id="n-erro" role="alert"></p>
+  <button type="button" id="n-fechar">Fechar</button>
 </dialog>
 
 <dialog id="contactos">
@@ -1931,7 +1951,7 @@
     Object.assign(EN, Object.fromEntries(EXTRA), { "Limite": "Limit", "Definir limites por categoria": "Set category limits",
       "Define um limite mensal para cada categoria. Recebes um aviso quando lá chegares.": "Set a monthly limit for each category. You get a warning when you reach it.",
       "Escreve um valor válido, por exemplo 60.": "Enter a valid amount, for example 60.",
-      "Insere os teus dados para entrar": "Enter your details to sign in", "A tua simulação": "Your simulation", "Dinheiro de partida": "Starting money", "Adicionar gasto ou ganho": "Add expense or income", "Resultado": "Result" });
+      "Insere os teus dados para entrar": "Enter your details to sign in", "Sincronizar aparelhos": "Sync devices", "Usa o mesmo email e palavra-passe em todos os aparelhos.": "Use the same email and password on every device.", "Ligar": "Connect", "Criar conta de sincronização": "Create sync account", "Esqueci-me da palavra-passe": "I forgot my password", "Ligado como": "Connected as", "Desligar este aparelho": "Disconnect this device", "✓ Sincronizado": "✓ Synced", "A sincronizar…": "Syncing…", "Sem ligação. Volto a tentar.": "No connection. I'll try again.", "A tua simulação": "Your simulation", "Dinheiro de partida": "Starting money", "Adicionar gasto ou ganho": "Add expense or income", "Resultado": "Result" });
     const CAT = { "Alimentação": "Food", "Transportes": "Transport", "Lazer": "Leisure", "Estudos": "Studies", "Outros": "Other", "Dinheiro pendente": "Pending money", "Salário": "Salary", "Mesada": "Allowance", "Trabalho extra": "Extra work", "Presente": "Gift" };
     const tc = (c) => CAT[c.trim()] || c;
     // Frases com valores no meio: só mudam as palavras, nunca o que escreveste
@@ -1996,6 +2016,231 @@
   $("d-tema").addEventListener("change", pintarMarca);
   pintarMarca();
   document.querySelectorAll(".marca-barra").forEach((i) => (i.src = ESCURO));
+</script>
+<script>
+  // Sincronização entre aparelhos (Firebase). Os dados continuam guardados neste aparelho
+  // e são juntados com a cópia online sempre que algo muda num lado ou no outro.
+  (function () {
+    const CONFIG = {
+      apiKey: "AIzaSyB6ojbJAe4EmnN0sTvGHc_v1cZMptVkpFM",
+      authDomain: "cashflow-d459d.firebaseapp.com",
+      projectId: "cashflow-d459d",
+      storageBucket: "cashflow-d459d.firebasestorage.app",
+      messagingSenderId: "209018098660",
+      appId: "1:209018098660:web:e911b8ec70f93013b02df1"
+    };
+    const SDK = "https://www.gstatic.com/firebasejs/13.5.1/firebase-";
+    const CHAVES = ["contas", "gastos", "ganhos", "saldos", "repetidos", "metas", "listaCategorias", "limites", "investimentos", "simulacoes"];
+
+    // ---------- juntar as alterações dos dois lados (base = último estado sincronizado) ----------
+    const objeto = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+    const estavel = (x) => Array.isArray(x) ? `[${x.map(estavel)}]`
+      : objeto(x) ? `{${Object.keys(x).filter((k) => x[k] !== undefined).sort().map((k) => JSON.stringify(k) + ":" + estavel(x[k]))}}`
+      : String(JSON.stringify(x));
+    const igual = (a, b) => estavel(a) === estavel(b);
+    function juntar(b, l, r, somar) {
+      if (igual(l, r)) return l;
+      if (igual(l, b)) return r;
+      if (igual(r, b)) return l;
+      if (Array.isArray(l) && Array.isArray(r)) {
+        const id = (x) => x && x.id !== undefined ? "#" + x.id : estavel(x);
+        const mapa = (v) => new Map((Array.isArray(v) ? v : []).map((x) => [id(x), x]));
+        const B = mapa(b), L = mapa(l), R = mapa(r);
+        return [...new Set([...R.keys(), ...L.keys()])].map((k) => juntar(B.get(k), L.get(k), R.get(k), false)).filter((x) => x !== undefined);
+      }
+      if (objeto(l) && objeto(r)) {
+        const out = {};
+        for (const k of new Set([...Object.keys(r), ...Object.keys(l)])) {
+          const v = juntar(b?.[k], l[k], r[k], somar);
+          if (v !== undefined) out[k] = v;
+        }
+        return out;
+      }
+      // saldos: aplica a diferença feita neste aparelho por cima da do outro
+      if (somar && typeof l === "number" && typeof r === "number") return r + l - (b ?? 0);
+      if (r === undefined) return l;
+      if (l === undefined) return r;
+      return b === undefined ? r : l; // na primeira ligação ganha o que está online
+    }
+
+    const lerLocal = (k) => {
+      try { return JSON.parse(localStorage.getItem(chave(k))) ?? undefined; } catch { return undefined; }
+    };
+    const lerBase = () => ler("syncBase", { uid: "", dados: {} });
+
+    // ---------- atualizar o que está no ecrã ----------
+    function redesenhar() {
+      gastos = carregar();
+      ganhos = ler("ganhos", []);
+      saldos = ler("saldos", saldos);
+      repetidos = ler("repetidos", []);
+      metas = ler("metas", []);
+      categorias = ler("listaCategorias", categorias);
+      limites = ler("limites", {});
+      investimentos = ler("investimentos", []);
+      simulacoes = ler("simulacoes", []);
+      atual = Math.min(atual, Math.max(0, simulacoes.length - 1));
+      contas = ler("contas", contas);
+      desenharContas();
+      desenharCategorias();
+      desenharRepetidos();
+      desenharMetas();
+      desenharCarteira();
+      if (!$("pag-sim").hidden) ABRIR.sim();
+      atualizar();
+    }
+
+    // ---------- ligação ao Firebase ----------
+    let fb = null, user = null, remoto = null, parar = null, ocupado = false;
+    const pendentes = new Map();
+    const estado = (t) => ($("n-estado").textContent = t);
+
+    function ligar() {
+      return fb || (fb = Promise.all([import(SDK + "app.js"), import(SDK + "auth.js"), import(SDK + "firestore.js")])
+        .then(([a, au, fs]) => {
+          // uma ligação por utilizador da app, para as contas não se misturarem
+          const app = a.initializeApp(CONFIG, utilizadorAtual);
+          const f = { au, fs, auth: au.getAuth(app), db: fs.getFirestore(app) };
+          au.onAuthStateChanged(f.auth, (u) => { escutar(f, u); });
+          return f;
+        })
+        .catch((e) => { fb = null; throw e; }));
+    }
+
+    function escutar(f, u) {
+      if (parar) parar();
+      parar = null; remoto = null; user = u;
+      pendentes.clear();
+      desenharDialogo();
+      if (!u) return;
+      estado("A sincronizar…");
+      parar = f.fs.onSnapshot(f.fs.collection(f.db, "users", u.uid, "dados"), { includeMetadataChanges: true }, (s) => {
+        if (s.metadata.fromCache) return; // espera pela resposta do servidor
+        remoto = {};
+        s.forEach((d) => { try { remoto[d.id] = JSON.parse(d.data().v); } catch {} });
+        ciclo();
+      }, (e) => falhou(e));
+    }
+
+    function falhou(e) {
+      console.warn(e);
+      estado(e.code === "permission-denied" ? "Sem permissão. Confirma as regras do Firestore." : "Sem ligação. Volto a tentar.");
+    }
+
+    // alguma janela da app aberta (a editar, a escolher a conta...)? então não mexe no ecrã
+    const aMeio = () => !!document.querySelector("dialog[open]:not(#nuvem)");
+
+    function aplicarPendentes() {
+      if (aMeio() || !pendentes.size) return;
+      const base = lerBase();
+      if (base.uid !== user.uid) { base.uid = user.uid; base.dados = {}; }
+      let mudou = false;
+      for (const [k, { antes, novo, somar }] of pendentes) {
+        const agora = lerLocal(k) ?? antes;
+        const final = juntar(antes, agora, novo, somar);
+        if (final !== undefined && !igual(final, lerLocal(k))) {
+          localStorage.setItem(chave(k), JSON.stringify(final));
+          mudou = true;
+        }
+        base.dados[k] = novo;
+      }
+      pendentes.clear();
+      localStorage.setItem(chave("syncBase"), JSON.stringify(base));
+      if (mudou) redesenhar();
+    }
+
+    async function ciclo() {
+      if (ocupado || !user || !remoto || document.body.classList.contains("bloqueado") || aMeio()) return;
+      ocupado = true;
+      try {
+        aplicarPendentes();
+        const f = await ligar(), uid = user.uid;
+        let base = lerBase();
+        if (base.uid !== uid) base = { uid, dados: {} };
+        for (const k of CHAVES) {
+          const antigo = base.dados[k], local = lerLocal(k) ?? antigo;
+          if (igual(local, antigo) && igual(remoto[k] ?? antigo, antigo)) continue;
+          const somar = k === "saldos" && antigo !== undefined;
+          const ref = f.fs.doc(f.db, "users", uid, "dados", k);
+          const novo = await f.fs.runTransaction(f.db, async (tx) => {
+            const s = await tx.get(ref);
+            const r = s.exists() ? JSON.parse(s.data().v) : undefined;
+            const junto = juntar(antigo, local, r, somar);
+            if (junto !== undefined && !igual(junto, r)) tx.set(ref, { v: JSON.stringify(junto) });
+            return junto;
+          });
+          if (user?.uid !== uid) return;
+          if (novo === undefined) continue;
+          remoto[k] = novo;
+          pendentes.set(k, { antes: local, novo, somar });
+          aplicarPendentes();
+        }
+        estado("✓ Sincronizado");
+      } catch (e) {
+        falhou(e);
+      } finally {
+        ocupado = false;
+      }
+    }
+
+    // ---------- janela de sincronização ----------
+    function desenharDialogo() {
+      $("n-form").hidden = !!user;
+      $("n-ligado").hidden = !user;
+      $("n-quem").textContent = user ? user.email : "";
+    }
+    const MENSAGENS = {
+      "auth/invalid-credential": "Email ou palavra-passe errados.",
+      "auth/invalid-email": "O email não é válido.",
+      "auth/missing-password": "Escreve a palavra-passe.",
+      "auth/weak-password": "A palavra-passe precisa de pelo menos 6 caracteres.",
+      "auth/email-already-in-use": "Já existe uma conta com esse email. Usa «Ligar».",
+      "auth/too-many-requests": "Demasiadas tentativas. Espera um pouco.",
+      "auth/operation-not-allowed": "Ativa o Email/Password no Firebase."
+    };
+    async function tentar(acao, depois) {
+      $("n-erro").textContent = "";
+      try {
+        const f = await ligar();
+        // guarda o que está só em memória antes de sincronizar pela primeira vez
+        if (gastos.length) guardar();
+        if (ganhos.length) localStorage.setItem(chave("ganhos"), JSON.stringify(ganhos));
+        if (Object.keys(saldos).length) guardarSaldos();
+        await acao(f, $("n-email").value.trim(), $("n-pass").value);
+        if (depois) depois();
+      } catch (e) {
+        console.warn(e);
+        $("n-erro").textContent = MENSAGENS[e.code] || "Não foi possível ligar. Verifica a internet e tenta outra vez.";
+      }
+    }
+    const entrou = () => { perfil().nuvem = true; guardarPerfis(); $("n-pass").value = ""; };
+
+    $("d-nuvem").addEventListener("click", () => {
+      $("menu2").hidden = true;
+      $("barras").setAttribute("aria-expanded", false);
+      $("n-erro").textContent = "";
+      if (!$("n-email").value) $("n-email").value = perfil().email || "";
+      desenharDialogo();
+      $("nuvem").showModal();
+      ligar().catch(() => ($("n-erro").textContent = "Sem ligação à internet."));
+    });
+    $("n-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      tentar((f, email, pass) => f.au.signInWithEmailAndPassword(f.auth, email, pass), entrou);
+    });
+    $("n-criar").onclick = () => tentar((f, email, pass) => f.au.createUserWithEmailAndPassword(f.auth, email, pass), entrou);
+    $("n-esqueci").onclick = () => tentar((f, email) => f.au.sendPasswordResetEmail(f.auth, email),
+      () => ($("n-erro").textContent = "Se a conta existir, recebes um email para mudar a palavra-passe."));
+    $("n-desligar").onclick = () => tentar((f) => f.au.signOut(f.auth), () => { delete perfil().nuvem; guardarPerfis(); estado(""); });
+    $("n-fechar").onclick = () => $("nuvem").close();
+
+    const retomar = () => { if (perfil().nuvem) ligar().then(ciclo).catch(() => estado("Sem ligação. Volto a tentar.")); };
+    setInterval(() => { if (!fb) retomar(); else ciclo(); }, 2000);
+    addEventListener("online", retomar);
+    // outro separador da app mudou os dados
+    addEventListener("storage", (e) => { if (CHAVES.some((k) => e.key === chave(k)) && !aMeio()) redesenhar(); });
+    retomar();
+  })();
 </script>
 </body>
 </html>
